@@ -229,8 +229,18 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return device specific state attributes."""
         status = self._status
+        if status is None:
+            return {"system_waiting": False}
         return {
-            "system_waiting": status is not None and status.system_status == 3,
+            "system_waiting": status.system_status == 3,
+            # Diagnostics reported by the cloud
+            "connection_status": status.connection_status,
+            "program_schedule_mode": status.program_schedule_mode,
+            "program_schedule_selection": status.program_schedule_selection,
+            "schedule_name": status.schedule_name,
+            "last_reported": (
+                status.last_reported.isoformat() if status.last_reported else None
+            ),
         }
 
     @property

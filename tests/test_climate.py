@@ -180,3 +180,37 @@ async def test_bad_credentials_create_no_entities(hass, aioclient_mock):
     await hass.async_block_till_done()
     assert hass.states.get("climate.upstairs") is None
     assert hass.states.get("climate.downstairs") is None
+
+
+async def test_diagnostic_attributes(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    attrs = hass.states.get("climate.upstairs").attributes
+    assert attrs["connection_status"] == "GOOD"
+    assert attrs["schedule_name"] == "Winter"
+    assert attrs["program_schedule_selection"] == 1
+    assert attrs["program_schedule_mode"] == "1"
+    assert attrs["last_reported"].startswith("2023-11-15T")  # fixture stamp, shifted to UTC
+
+
+async def test_connection_status_changes_are_logged_once(hass, aioclient_mock, caplog):
+    await _setup(hass, aioclient_mock)
+    caplog.clear()
+    offline = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    offline["tStatInfo"][0]["ConnectionStatus"] = "OFFLINE"
+
+    async def poll(payload, seconds):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000002&TempUnit=0",
+                           json=load_fixture_json("get_tstat_info_list_system2.json"))
+        aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0", json=payload)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+        await hass.async_block_till_done()
+
+    await poll(offline, 61)
+    await poll(offline, 130)  # still offline: no repeat warning
+    warnings = [r for r in caplog.records if "reports connection status OFFLINE" in r.getMessage()]
+    assert len(warnings) == 1
+    assert hass.states.get("climate.upstairs").attributes["connection_status"] == "OFFLINE"
+
+    await poll(load_fixture_json("get_tstat_info_list_system1.json"), 200)
+    assert any("connection status is back to GOOD" in r.getMessage() for r in caplog.records)

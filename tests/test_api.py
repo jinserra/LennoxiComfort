@@ -150,3 +150,23 @@ async def test_airease_uses_its_own_service_url(hass, aioclient_mock):
         json=load_fixture_json("get_systems_info.json"),
     )
     assert len(await _client(hass, "airease").async_get_systems()) == 2
+
+
+def test_parse_active_schedule_name():
+    from custom_components.myicomfort.api import parse_active_schedule_name
+
+    schedules = "1|Winter^2|Summer^3|Away Mode"
+    assert parse_active_schedule_name(schedules, 1) == "Winter"
+    assert parse_active_schedule_name(schedules, "3") == "Away Mode"
+    assert parse_active_schedule_name(schedules, 9) is None
+    assert parse_active_schedule_name(None, 1) is None
+    assert parse_active_schedule_name("garbage", 1) is None
+    assert parse_active_schedule_name(schedules, None) is None
+
+
+async def test_zone_exposes_schedule_and_connection_fields(hass, aioclient_mock):
+    aioclient_mock.get(_status_url(SN1, 0), json=load_fixture_json("get_tstat_info_list_system1.json"))
+    zone = (await _client(hass).async_get_status(SN1))[0]
+    assert zone.schedule_name == "Winter"  # Program_Schedule_Selection 1 in the fixture
+    assert zone.program_schedule_selection == 1
+    assert zone.connection_status == "GOOD"

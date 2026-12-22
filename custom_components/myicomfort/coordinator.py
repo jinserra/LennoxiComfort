@@ -45,6 +45,7 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         )
         self.client = client
         self.system = system
+        self._connection: dict[int, str | None] = {}
 
     async def _async_update_data(self) -> dict[int, ZoneStatus]:
         try:
@@ -53,7 +54,31 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
             raise UpdateFailed("Username or password incorrect") from err
         except (CannotConnect, LennoxICloudError) as err:
             raise UpdateFailed(str(err)) from err
+        self._log_connection_changes(zones)
         return {zone.zone: zone for zone in zones}
+
+    def _log_connection_changes(self, zones: list[ZoneStatus]) -> None:
+        """Log when the cloud reports a thermostat as not connected, and when it recovers."""
+        for zone in zones:
+            previous = self._connection.get(zone.zone)
+            current = zone.connection_status
+            if current == previous:
+                continue
+            self._connection[zone.zone] = current
+            if current not in (None, "GOOD"):
+                _LOGGER.warning(
+                    "System %s zone %s reports connection status %s",
+                    self.system.index,
+                    zone.zone,
+                    current,
+                )
+            elif previous not in (None, "GOOD"):
+                _LOGGER.info(
+                    "System %s zone %s connection status is back to %s",
+                    self.system.index,
+                    zone.zone,
+                    current,
+                )
 
 
 @dataclass

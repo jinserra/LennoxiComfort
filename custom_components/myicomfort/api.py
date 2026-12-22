@@ -79,6 +79,7 @@ class ZoneStatus:
     last_reported: datetime | None
     program_schedule_selection: int | None
     program_schedule_mode: str | None
+    schedule_name: str | None
 
 
 def parse_dotnet_date(value: Any, gmt_to_local: Any) -> datetime | None:
@@ -106,6 +107,22 @@ def parse_dotnet_date(value: Any, gmt_to_local: Any) -> datetime | None:
         return None
 
 
+def parse_active_schedule_name(schedules: Any, selection: Any) -> str | None:
+    """Return the name of the selected program schedule, if it can be determined.
+
+    The cloud sends all schedules in one string, e.g. ``1|Name^2|Name^...``;
+    ``Program_Schedule_Selection`` is assumed to be the id of the active one.
+    That mapping has not been confirmed against live data.
+    """
+    if not isinstance(schedules, str) or selection is None:
+        return None
+    for entry in schedules.split("^"):
+        schedule_id, separator, name = entry.partition("|")
+        if separator and schedule_id.strip() == str(selection):
+            return name.strip() or None
+    return None
+
+
 def _parse_zone(raw: dict[str, Any]) -> ZoneStatus:
     """Build a ZoneStatus from one tStatInfo entry."""
     try:
@@ -130,6 +147,9 @@ def _parse_zone(raw: dict[str, Any]) -> ZoneStatus:
                 raw.get("Program_Schedule_Selection")
             ),
             program_schedule_mode=_optional_str(raw.get("Program_Schedule_Mode")),
+            schedule_name=parse_active_schedule_name(
+                raw.get("Schedule_Name"), raw.get("Program_Schedule_Selection")
+            ),
         )
     except (KeyError, TypeError, ValueError) as err:
         raise LennoxICloudError(f"Unexpected zone data: {err!r}") from err

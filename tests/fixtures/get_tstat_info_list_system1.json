@@ -22,7 +22,7 @@
       "Central_Zoned_Away": 2,
       "Zones_Installed": 1,
       "GMT_To_Local": -21600,
-      "Schedule_Name": "0|Schedule^0|Schedule"
+      "Schedule_Name": "1|Winter^2|Summer^3|Away Mode"
     }
   ],
   "ReturnStatus": "SUCCESS"
