@@ -1,0 +1,29 @@
+{
+  "tStatInfo": [
+    {
+      "GatewaySN": "TEST000002",
+      "Zone_Number": 0,
+      "Zone_Name": "Zone 1",
+      "Program_Schedule_Selection": 1,
+      "Program_Schedule_Mode": "1",
+      "Away_Mode": 0,
+      "Pref_Temp_Units": "0",
+      "DateTime_Mark": "/Date(1700000000000+0000)/",
+      "Zone_Enabled": 1,
+      "System_Status": 0,
+      "Indoor_Temp": 68.0,
+      "Indoor_Humidity": 7,
+      "Operation_Mode": 3,
+      "Heat_Set_Point": 68.0,
+      "Cool_Set_Point": 85.0,
+      "Fan_Mode": 2,
+      "Golden_Table_Updated": true,
+      "ConnectionStatus": "GOOD",
+      "Central_Zoned_Away": 2,
+      "Zones_Installed": 1,
+      "GMT_To_Local": -21600,
+      "Schedule_Name": "0|Schedule^0|Schedule"
+    }
+  ],
+  "ReturnStatus": "SUCCESS"
+}

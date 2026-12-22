@@ -1,0 +1,25 @@
+{
+  "Systems": [
+    {
+      "BuildingID": 100000,
+      "SystemID": 200000,
+      "System_Name": "System 1",
+      "Status": "GOOD",
+      "Gateway_SN": "TEST000001",
+      "Firmware_Ver": "00.00.0000",
+      "RegistrationCompleteFlag": false,
+      "TermsAndConditions": false
+    },
+    {
+      "BuildingID": 100001,
+      "SystemID": 200001,
+      "System_Name": "System 2",
+      "Status": "GOOD",
+      "Gateway_SN": "TEST000002",
+      "Firmware_Ver": "00.00.0000",
+      "RegistrationCompleteFlag": false,
+      "TermsAndConditions": false
+    }
+  ],
+  "ReturnStatus": "SUCCESS"
+}
