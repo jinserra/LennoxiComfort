@@ -16,6 +16,10 @@ Issues:
 Ideas/Future:
 
 Change log:
+  20261222 - Home Assistant deprecates temperature_unit, current_temperature,
+             target_temperature, target_temperature_low and
+             target_temperature_high on climate entities (removed in HA
+             2027.11). Renamed them to their native_* equivalents.
   20240417 - Auxiliary heater is deprecated in HA COre 2024.4
              Removed ClimateEntityFeature.AUX_HEAT from SUPPORTED_FLAGS
              Removed is_aux_heat property, turn_aux_heat_on/turn_aux_heat_off methods
@@ -195,7 +199,7 @@ class LennoxClimate(ClimateEntity):
         return SUPPORT_FLAGS
 
     @property
-    def temperature_unit(self):
+    def native_temperature_unit(self):
         """Return the unit of measurement."""
         return TEMP_UNITS[self._api.temperature_units]
 
@@ -214,7 +218,7 @@ class LennoxClimate(ClimateEntity):
         return super().max_temp
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self):
         """Return the temperature we try to reach."""
         if self._api.op_mode == 1 or self._api.op_mode == 4:
             return min(self._api.set_points)
@@ -223,19 +227,19 @@ class LennoxClimate(ClimateEntity):
         return None
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self):
         """Return the current temperature."""
         return self._api.current_temperature
 
     @property
-    def target_temperature_high(self):
+    def native_target_temperature_high(self):
         """Return the highbound target temperature we try to reach."""
         if self._api.op_mode == 3:
             return max(self._api.set_points)
         return None
 
     @property
-    def target_temperature_low(self):
+    def native_target_temperature_low(self):
         """Return the lowbound target temperature we try to reach."""
         if self._api.op_mode == 3:
             return min(self._api.set_points)
