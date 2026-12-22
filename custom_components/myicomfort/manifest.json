@@ -6,6 +6,6 @@
     "issue_tracker": "https://github.com/thevoltagesource/LennoxiComfort/issues",
     "dependencies": [],
     "codeowners": ["@thevoltagesource"],
-    "requirements": ["voluptuous", "myicomfort==0.7.0"],
+    "requirements": [],
     "iot_class": "Cloud Polling"
   }
