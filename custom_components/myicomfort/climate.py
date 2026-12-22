@@ -222,8 +222,17 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
 
     @property
     def available(self) -> bool:
-        """Return True if the zone is present in the latest update."""
-        return super().available and self._status is not None
+        """Return True if the zone is present and the cloud can reach the thermostat.
+
+        The cloud keeps serving the last values it received while a thermostat is
+        offline, so a sustained connection status of BAD is treated as unavailable
+        (see LennoxCoordinator.zone_connected for the grace period).
+        """
+        return (
+            super().available
+            and self._status is not None
+            and self.coordinator.zone_connected(self._zone)
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -238,6 +247,10 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             "program_schedule_mode": status.program_schedule_mode,
             "program_schedule_selection": status.program_schedule_selection,
             "schedule_name": status.schedule_name,
+            # DateTime_Mark is local wall time labelled UTC; it is converted to UTC
+            # using GMT_To_Local from the same response. It is unknown whether the
+            # cloud adjusts GMT_To_Local for daylight saving time, so this value
+            # may be an hour off during part of the year.
             "last_reported": (
                 status.last_reported.isoformat() if status.last_reported else None
             ),

@@ -214,3 +214,46 @@ async def test_connection_status_changes_are_logged_once(hass, aioclient_mock, c
 
     await poll(load_fixture_json("get_tstat_info_list_system1.json"), 200)
     assert any("connection status is back to GOOD" in r.getMessage() for r in caplog.records)
+
+
+async def test_sustained_bad_connection_makes_entity_unavailable(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    bad = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    bad["tStatInfo"][0]["ConnectionStatus"] = "BAD"
+
+    async def poll(payload, seconds):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000002&TempUnit=0",
+                           json=load_fixture_json("get_tstat_info_list_system2.json"))
+        aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0", json=payload)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+        await hass.async_block_till_done()
+
+    await poll(bad, 61)  # one BAD poll: still available
+    assert hass.states.get("climate.upstairs").state != STATE_UNAVAILABLE
+    await poll(bad, 130)  # second consecutive BAD poll: unavailable
+    assert hass.states.get("climate.upstairs").state == STATE_UNAVAILABLE
+    assert hass.states.get("climate.downstairs").state != STATE_UNAVAILABLE
+
+    await poll(load_fixture_json("get_tstat_info_list_system1.json"), 200)  # recovers
+    assert hass.states.get("climate.upstairs").state == "heat_cool"
+    assert hass.states.get("climate.upstairs").attributes["connection_status"] == "GOOD"
+
+
+async def test_single_bad_poll_does_not_stick(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    bad = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    bad["tStatInfo"][0]["ConnectionStatus"] = "BAD"
+    good = load_fixture_json("get_tstat_info_list_system1.json")
+
+    async def poll(payload, seconds):
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000002&TempUnit=0",
+                           json=load_fixture_json("get_tstat_info_list_system2.json"))
+        aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0", json=payload)
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+        await hass.async_block_till_done()
+
+    for payload, secs in ((bad, 61), (good, 130), (bad, 200), (good, 270)):
+        await poll(payload, secs)
+        assert hass.states.get("climate.upstairs").state != STATE_UNAVAILABLE

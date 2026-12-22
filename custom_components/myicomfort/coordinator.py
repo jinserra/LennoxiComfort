@@ -25,6 +25,12 @@ _LOGGER = logging.getLogger(__name__)
 DOMAIN = "myicomfort"
 DEFAULT_SCAN_INTERVAL = timedelta(seconds=60)
 
+# The cloud reports this when it has lost contact with the thermostat.
+CONNECTION_BAD = "BAD"
+# Consecutive BAD polls before a zone is treated as unavailable. A single bad
+# reading is common and usually clears on the next poll.
+BAD_POLLS_BEFORE_UNAVAILABLE = 2
+
 
 class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
     """Poll one system (gateway) and expose all of its zones, keyed by zone number."""
@@ -46,6 +52,7 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         self.client = client
         self.system = system
         self._connection: dict[int, str | None] = {}
+        self._bad_polls: dict[int, int] = {}
 
     async def _async_update_data(self) -> dict[int, ZoneStatus]:
         try:
@@ -55,7 +62,20 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         except (CannotConnect, LennoxICloudError) as err:
             raise UpdateFailed(str(err)) from err
         self._log_connection_changes(zones)
+        self._count_bad_polls(zones)
         return {zone.zone: zone for zone in zones}
+
+    def _count_bad_polls(self, zones: list[ZoneStatus]) -> None:
+        """Track consecutive polls in which the cloud reported each zone as BAD."""
+        for zone in zones:
+            if zone.connection_status == CONNECTION_BAD:
+                self._bad_polls[zone.zone] = self._bad_polls.get(zone.zone, 0) + 1
+            else:
+                self._bad_polls[zone.zone] = 0
+
+    def zone_connected(self, zone: int) -> bool:
+        """Return False once the cloud has reported a zone BAD for several polls in a row."""
+        return self._bad_polls.get(zone, 0) < BAD_POLLS_BEFORE_UNAVAILABLE
 
     def _log_connection_changes(self, zones: list[ZoneStatus]) -> None:
         """Log when the cloud reports a thermostat as not connected, and when it recovers."""
