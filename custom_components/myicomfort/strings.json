@@ -67,5 +67,35 @@
       "title": "Lennox iComfort YAML import failed",
       "description": "The YAML configuration could not be imported ({reason}). Add the account in Settings, Devices & services instead, then remove the YAML entries."
     }
+  },
+  "entity": {
+    "sensor": {
+      "temperature": {
+        "name": "Temperature"
+      },
+      "humidity": {
+        "name": "Humidity"
+      },
+      "system_status": {
+        "name": "System status",
+        "state": {
+          "idle": "Idle",
+          "heating": "Heating",
+          "cooling": "Cooling",
+          "waiting": "Waiting"
+        }
+      },
+      "last_reported": {
+        "name": "Last reported"
+      },
+      "schedule": {
+        "name": "Schedule"
+      }
+    },
+    "binary_sensor": {
+      "connected": {
+        "name": "Connected"
+      }
+    }
   }
 }

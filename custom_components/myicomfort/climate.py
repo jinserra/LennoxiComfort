@@ -120,7 +120,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -131,10 +130,10 @@ from .const import (
     CONF_MAX_TEMP,
     CONF_MIN_TEMP,
     CONF_ZONE_LIMITS,
-    CONF_ZONE_NAMES,
     DOMAIN,
 )
 from .coordinator import LennoxCoordinator
+from .entity import enabled_zones, zone_device_info, zone_name, zone_unique_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -229,27 +228,23 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Add a climate entity for every enabled zone of the account."""
-    names: dict[str, str] = entry.data.get(CONF_ZONE_NAMES, {})
     limits: dict[str, dict[str, float]] = entry.data.get(CONF_ZONE_LIMITS, {})
     entities = []
     for coordinator in entry.runtime_data.coordinators:
-        system = coordinator.system
-        zones = {z: s for z, s in coordinator.data.items() if s.zone_enabled}
-        for zone, status in zones.items():
-            unique_id = f"{system.gateway_sn}z{zone}"
-            if unique_id in names:
-                name = names[unique_id]
-            elif len(zones) == 1:
-                name = system.name or status.name or unique_id
-            else:
-                name = " ".join(p for p in (system.name, status.name) if p) or unique_id
+        for zone in enabled_zones(coordinator):
             # Limits set in the options apply to every zone and win over the
             # per-zone limits imported from YAML.
-            zone_limits = limits.get(unique_id, {})
+            zone_limits = limits.get(zone_unique_id(coordinator, zone), {})
             min_temp = entry.options.get(CONF_MIN_TEMP, zone_limits.get(CONF_MIN_TEMP))
             max_temp = entry.options.get(CONF_MAX_TEMP, zone_limits.get(CONF_MAX_TEMP))
             entities.append(
-                LennoxClimate(coordinator, zone, name, min_temp, max_temp)
+                LennoxClimate(
+                    coordinator,
+                    zone,
+                    zone_name(entry, coordinator, zone),
+                    min_temp,
+                    max_temp,
+                )
             )
     async_add_entities(entities)
 
@@ -279,12 +274,7 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
         self._max_temp = max_temp
         # Same unique id as the original integration: <gateway serial>z<zone>.
         self._attr_unique_id = f"{coordinator.system.gateway_sn}z{zone}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, self._attr_unique_id)},
-            name=name,
-            manufacturer="Lennox / AirEase",
-            sw_version=coordinator.system.firmware,
-        )
+        self._attr_device_info = zone_device_info(coordinator, zone, name)
 
     @property
     def _status(self) -> ZoneStatus | None:
