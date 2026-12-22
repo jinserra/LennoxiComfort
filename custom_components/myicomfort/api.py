@@ -80,6 +80,7 @@ class ZoneStatus:
     program_schedule_selection: int | None
     program_schedule_mode: str | None
     schedule_name: str | None
+    zone_enabled: bool = True
 
 
 def parse_dotnet_date(value: Any, gmt_to_local: Any) -> datetime | None:
@@ -150,6 +151,7 @@ def _parse_zone(raw: dict[str, Any]) -> ZoneStatus:
             schedule_name=parse_active_schedule_name(
                 raw.get("Schedule_Name"), raw.get("Program_Schedule_Selection")
             ),
+            zone_enabled=str(raw.get("Zone_Enabled", 1)) != "0",
         )
     except (KeyError, TypeError, ValueError) as err:
         raise LennoxICloudError(f"Unexpected zone data: {err!r}") from err

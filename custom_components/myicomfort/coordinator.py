@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass, field
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import timedelta
@@ -11,8 +9,9 @@ import logging
 import time
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -23,11 +22,9 @@ from .api import (
     System,
     ZoneStatus,
 )
+from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
-
-DOMAIN = "myicomfort"
-DEFAULT_SCAN_INTERVAL = timedelta(seconds=60)
 
 # The cloud reports this when it has lost contact with the thermostat.
 CONNECTION_BAD = "BAD"
@@ -49,14 +46,16 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
     def __init__(
         self,
         hass: HomeAssistant,
+        entry: ConfigEntry,
         client: LennoxICloudClient,
         system: System,
-        update_interval: timedelta = DEFAULT_SCAN_INTERVAL,
+        update_interval: timedelta,
     ) -> None:
         """Initialise the coordinator."""
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=entry,
             name=f"{DOMAIN} system {system.index}",
             update_interval=update_interval,
         )
@@ -72,7 +71,7 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         try:
             zones = await self.client.async_get_status(self.system.gateway_sn)
         except AuthError as err:
-            raise UpdateFailed("Username or password incorrect") from err
+            raise ConfigEntryAuthFailed("Username or password incorrect") from err
         except (CannotConnect, LennoxICloudError) as err:
             raise UpdateFailed(str(err)) from err
         self._log_connection_changes(zones)
@@ -150,59 +149,3 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
                     zone.zone,
                     current,
                 )
-
-
-@dataclass
-class Registry:
-    """Clients and coordinators shared between platform setups."""
-
-    clients: dict[tuple[str, str], LennoxICloudClient] = field(default_factory=dict)
-    coordinators: dict[tuple[str, str, str], LennoxCoordinator] = field(
-        default_factory=dict
-    )
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-
-
-def get_registry(hass: HomeAssistant) -> Registry:
-    """Return the shared registry."""
-    return hass.data.setdefault(DOMAIN, Registry())
-
-
-async def async_get_coordinator(
-    hass: HomeAssistant, username: str, password: str, service: str, system_index: int
-) -> LennoxCoordinator:
-    """Return the (shared) coordinator for one system of an account.
-
-    Raises AuthError or CannotConnect from the client on failure.
-    """
-    registry = get_registry(hass)
-    async with registry.lock:
-        client_key = (service.lower(), username.lower())
-        client = registry.clients.get(client_key)
-        if client is None:
-            client = LennoxICloudClient(
-                async_get_clientsession(hass), username, password, service
-            )
-            registry.clients[client_key] = client
-
-        systems = await client.async_get_systems()
-        if not systems:
-            raise LennoxICloudError("No systems found on this account")
-        if system_index >= len(systems):
-            _LOGGER.warning(
-                "Specified system %s not found. Switching to first system", system_index
-            )
-            system_index = 0
-        system = systems[system_index]
-
-        key = (*client_key, system.gateway_sn)
-        coordinator = registry.coordinators.get(key)
-        if coordinator is None:
-            coordinator = LennoxCoordinator(hass, client, system)
-            await coordinator.async_refresh()
-            if not coordinator.last_update_success:
-                raise CannotConnect(
-                    f"Initial update failed: {coordinator.last_exception}"
-                )
-            registry.coordinators[key] = coordinator
-        return coordinator

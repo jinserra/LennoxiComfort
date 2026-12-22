@@ -1,0 +1,67 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Lennox iComfort / AirEase Comfort Sync",
+        "description": "Sign in with the account you use in the thermostat app. All thermostats on the account are added.",
+        "data": {
+          "username": "Username",
+          "password": "Password",
+          "cloud_svc": "Cloud service"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-enter your password",
+        "description": "The password for {username} is no longer accepted.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Username or password is incorrect.",
+      "cannot_connect": "Cannot reach the thermostat cloud service.",
+      "no_systems": "No thermostat systems were found on this account.",
+      "unknown": "Unexpected error."
+    },
+    "abort": {
+      "already_configured": "This account is already configured.",
+      "reauth_successful": "Password updated.",
+      "invalid_auth": "Username or password is incorrect.",
+      "cannot_connect": "Cannot reach the thermostat cloud service.",
+      "no_systems": "No thermostat systems were found on this account.",
+      "unknown": "Unexpected error."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Options",
+        "description": "Temperature limits are in the thermostat's own unit (°F or °C). Leave them empty to use the Home Assistant defaults.",
+        "data": {
+          "scan_interval": "Update interval (seconds)",
+          "min_temp": "Minimum temperature",
+          "max_temp": "Maximum temperature"
+        }
+      }
+    }
+  },
+  "selector": {
+    "cloud_svc": {
+      "options": {
+        "lennox": "Lennox iComfort",
+        "airease": "AirEase Comfort Sync"
+      }
+    }
+  },
+  "issues": {
+    "deprecated_yaml": {
+      "title": "Lennox iComfort YAML configuration is no longer used",
+      "description": "Your thermostats were imported into the UI (Settings, Devices & services). Remove the `platform: myicomfort` entries from your YAML configuration and restart Home Assistant."
+    },
+    "yaml_import_failed": {
+      "title": "Lennox iComfort YAML import failed",
+      "description": "The YAML configuration could not be imported ({reason}). Add the account in Settings, Devices & services instead, then remove the YAML entries."
+    }
+  }
+}

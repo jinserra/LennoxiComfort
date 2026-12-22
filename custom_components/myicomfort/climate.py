@@ -16,6 +16,10 @@ Issues:
 Ideas/Future:
 
 Change log:
+  20261222 - Version 4.0.0: set up through the UI (one config entry per
+             account, every enabled zone). Existing YAML entries are imported
+             once and can then be removed. Options: poll interval and optional
+             min/max temperature.
   20261222 - Rewritten on top of an async client and a per-system
              DataUpdateCoordinator (one status request per system, timeouts,
              entities become unavailable when the cloud fails). The myicomfort
@@ -111,15 +115,26 @@ from homeassistant.const import (
     CONF_USERNAME,
     UnitOfTemperature,
 )
+from homeassistant.config_entries import SOURCE_IMPORT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.exceptions import PlatformNotReady
 
-from .api import AuthError, CannotConnect, LennoxICloudError, ZoneStatus
-from .coordinator import LennoxCoordinator, async_get_coordinator
+from . import LennoxConfigEntry
+from .api import ZoneStatus
+from .const import (
+    CONF_MAX_TEMP,
+    CONF_MIN_TEMP,
+    CONF_ZONE_LIMITS,
+    CONF_ZONE_NAMES,
+    DOMAIN,
+)
+from .coordinator import LennoxCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -161,33 +176,64 @@ async def async_setup_platform(
     async_add_entities: AddEntitiesCallback,
     discovery_info: DiscoveryInfoType | None = None,
 ) -> None:
-    """Set up the climate platform from YAML."""
-    try:
-        coordinator = await async_get_coordinator(
-            hass,
-            config[CONF_USERNAME],
-            config[CONF_PASSWORD],
-            config["cloud_svc"],
-            config["system"],
-        )
-    except AuthError:
-        _LOGGER.error("Username or password incorrect.")
-        return
-    except (CannotConnect, LennoxICloudError) as err:
-        raise PlatformNotReady(f"Failed to connect to thermostat cloud API: {err}") from err
+    """Import a YAML climate platform entry into a config entry.
 
-    zone = config["zone"]
-    if zone not in coordinator.data:
-        _LOGGER.warning("Specified zone doesn't exist. Switching to first zone.")
-        zone = min(coordinator.data)
-
-    async_add_entities(
-        [
-            LennoxClimate(
-                coordinator, zone, config["name"], config.get("min_temp"), config.get("max_temp")
-            )
-        ]
+    YAML configuration is only read to migrate it. Once imported, the YAML lines
+    can be removed.
+    """
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_IMPORT}, data=config
     )
+    if result["type"] is FlowResultType.ABORT and result["reason"] != "already_configured":
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"deprecated_yaml_import_failed_{result['reason']}",
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="yaml_import_failed",
+            translation_placeholders={"reason": result["reason"]},
+        )
+        return
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        "deprecated_yaml",
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="deprecated_yaml",
+    )
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: LennoxConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add a climate entity for every enabled zone of the account."""
+    names: dict[str, str] = entry.data.get(CONF_ZONE_NAMES, {})
+    limits: dict[str, dict[str, float]] = entry.data.get(CONF_ZONE_LIMITS, {})
+    entities = []
+    for coordinator in entry.runtime_data.coordinators:
+        system = coordinator.system
+        zones = {z: s for z, s in coordinator.data.items() if s.zone_enabled}
+        for zone, status in zones.items():
+            unique_id = f"{system.gateway_sn}z{zone}"
+            if unique_id in names:
+                name = names[unique_id]
+            elif len(zones) == 1:
+                name = system.name or status.name or unique_id
+            else:
+                name = " ".join(p for p in (system.name, status.name) if p) or unique_id
+            # Limits set in the options apply to every zone and win over the
+            # per-zone limits imported from YAML.
+            zone_limits = limits.get(unique_id, {})
+            min_temp = entry.options.get(CONF_MIN_TEMP, zone_limits.get(CONF_MIN_TEMP))
+            max_temp = entry.options.get(CONF_MAX_TEMP, zone_limits.get(CONF_MAX_TEMP))
+            entities.append(
+                LennoxClimate(coordinator, zone, name, min_temp, max_temp)
+            )
+    async_add_entities(entities)
 
 
 class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
@@ -215,6 +261,12 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
         self._max_temp = max_temp
         # Same unique id as the original integration: <gateway serial>z<zone>.
         self._attr_unique_id = f"{coordinator.system.gateway_sn}z{zone}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, self._attr_unique_id)},
+            name=name,
+            manufacturer="Lennox / AirEase",
+            sw_version=coordinator.system.firmware,
+        )
 
     @property
     def _status(self) -> ZoneStatus | None:

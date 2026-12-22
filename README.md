@@ -7,7 +7,7 @@ A custom component for Home Assistant to integrate with Lennox iComfort WiFi the
 
 # Requirements
 
-- Home Assistant >= 2022.12
+- Home Assistant >= 2026.12
 - Thermostat linked to a myicomfort.com (Lennox) or mycomfortsync.com (AirEase) account
 
 # Installation
@@ -15,64 +15,27 @@ This integration is available in HACS for ease of installation.
 If you wish to manually install this component, copy the 'myicomfort' folder and contents to &lt;HA config directory&gt;/custom_components/ 
 
 # Configuration
-### Example configuation
-```yaml
-climate:
-  - platform: myicomfort
-    name: firstfloor
-    username: !secret cloudapi_username
-    password: !secret cloudapi_password
-    system: 0
-    zone: 0
-    min_temp: 55
-    max_temp: 90
-    cloud_svc: airease
-```
+Version 4 is set up from the UI: **Settings > Devices & services > Add integration > Lennox iComfort**.
+Enter the username and password of your cloud account and choose the cloud service (Lennox or AirEase).
+Every enabled zone on every system of the account is added as a climate entity, named from the cloud
+(for example "System 1"). Rename entities from their settings page.
 
-### Platform Parameters
-| Name | Type | Requirement | Default | Description |
-| ---- | ---- | ----------- | ------- | ----------- |
-| name | string | required | none | Entity name |
-| username | string | required | none | Cloud service account username |
-| password | string | required | none | Cloud service account password |
-| system | integer | optional | `0` | Select the system for integration if you have multiple on the account. |
-| zone | integer | optional | `0` | Select the zone for integration if the selected system has multiple zones. |
-| min_temp | integer | optional | `45` | Minimum temperature HA can set. |
-| max_temp | integer | optional | `95` | Maximum temperature HA can set. |
-| cloud_svc | string | optional | `lennox` | Cloud service selection - use `lennox` or `airease` | 
+### Options
+Open the integration's **Configure** dialog to change:
 
-### Multiple zones or systems
-Add additional entries under climate for each additional system or zone.
-```yaml
-climate:
-  - platform: myicomfort
-    name: Downstairs
-    username: !secret cloudapi_username
-    password: !secret cloudapi_password
-    system: 0 
-    zone: 0 
-    min_temp: 55
-    max_temp: 90
-    cloud_svc: lennox
-  - platform: myicomfort
-    name: ManCave
-    username: !secret cloudapi_username
-    password: !secret cloudapi_password
-    system: 0 
-    zone: 1 
-    min_temp: 45
-    max_temp: 75
-    cloud_svc: lennox
-  - platform: myicomfort
-    name: Upstairs
-    username: !secret cloudapi_username
-    password: !secret cloudapi_password
-    system: 1 
-    zone: 0 
-    min_temp: 65
-    max_temp: 80
-    cloud_svc: airease
-```
+| Option | Default | Description |
+| ------ | ------- | ----------- |
+| Update interval | 60 s | How often each system is polled (30 to 900 s). |
+| Minimum / maximum temperature | HA default (45 / 95 F) | Limits for the thermostat card, in the thermostat's own unit. Applies to every zone. |
+
+If the password changes, Home Assistant asks you to sign in again. Use **Download diagnostics** on the
+integration to get a report with credentials and serial numbers removed.
+
+### Upgrading from YAML (version 3.x)
+Existing `climate: - platform: myicomfort` entries are imported automatically the first time Home Assistant
+starts with version 4. Entity IDs, names, history and per-entry `min_temp`/`max_temp` are kept. Home Assistant then
+shows a repair notice: remove the `platform: myicomfort` entries from your YAML configuration and restart.
+YAML configuration is no longer used after the import.
 
 # Notes
 

@@ -1,4 +1,4 @@
-"""Tests for the climate entities and the coordinator (YAML setup path)."""
+"""Tests for the climate entities and the coordinator ."""
 
 from datetime import timedelta
 
@@ -6,15 +6,17 @@ import copy
 import pytest
 
 from homeassistant.components.climate import ATTR_TARGET_TEMP_HIGH, ATTR_TARGET_TEMP_LOW
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.myicomfort.api import LENNOX_SERVICE_URL
+from custom_components.myicomfort.const import DOMAIN
 
 from .conftest import load_fixture_json
 
@@ -41,11 +43,25 @@ def _mock_cloud(aioclient_mock, s1=None, s2=None):
     aioclient_mock.put(f"{BASE}SetAwayModeNew?gatewaysn=TEST000001&awaymode=0", json={})
 
 
-async def _setup(hass, aioclient_mock, **kw):
+ENTRY_DATA = {
+    "username": "user@example.com",
+    "password": "pw",
+    "cloud_svc": "lennox",
+    "zone_names": {"TEST000001z0": "Upstairs", "TEST000002z0": "Downstairs"},
+}
+
+
+async def _setup(hass, aioclient_mock, options=None, **kw):
     hass.config.units = US_CUSTOMARY_SYSTEM  # the thermostats and the real HA use degrees F
     _mock_cloud(aioclient_mock, **kw)
-    assert await async_setup_component(hass, "climate", YAML)
+    entry = MockConfigEntry(
+        domain=DOMAIN, data=ENTRY_DATA, options=options or {},
+        unique_id="lennox:user@example.com",
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+    return entry
 
 
 def _puts(aioclient_mock):
@@ -176,10 +192,13 @@ async def test_unavailable_on_cloud_failure_then_recovers(hass, aioclient_mock):
 
 async def test_bad_credentials_create_no_entities(hass, aioclient_mock):
     aioclient_mock.get(f"{BASE}GetSystemsInfo?UserId=user%40example.com", status=401)
-    assert await async_setup_component(hass, "climate", YAML)
+    entry = MockConfigEntry(domain=DOMAIN, data=ENTRY_DATA, unique_id="lennox:user@example.com")
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert any(hass.config_entries.flow.async_progress_by_handler(DOMAIN))  # reauth started
     assert hass.states.get("climate.upstairs") is None
-    assert hass.states.get("climate.downstairs") is None
 
 
 async def test_diagnostic_attributes(hass, aioclient_mock):
