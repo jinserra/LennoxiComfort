@@ -39,17 +39,20 @@ YAML configuration is no longer used after the import.
 
 # Notes
 
-### Humidity 
-The humidity is exposed to HA as an attribute of the climate entity but since the device doesn't support set_humdity, most of the thermostat cards won't display it. The template platform can be used to capture the humidity and make it accessible as a sensor. You can use the [Simple Thermostat card](https://github.com/nervetattoo/simple-thermostat) to add the sensor to a thermostat card.
+### Sensors
+Every zone has a device with these entities besides the climate entity:
 
-Below is a an example to expose the current humidity as a sensor. The climate device is named 'lennox' and the resulting sensor is 'lennox_humidity'.
-```yaml
-template:
-  - sensor:
-    - name: lennox_humidity
-      unit_of_measurement: '%'
-      state: '{{ states.climate.lennox.attributes.current_humidity | float }}'
-```
+| Entity | Enabled by default | Description |
+| ------ | ------------------ | ----------- |
+| Temperature | yes | Indoor temperature, in the thermostat's own unit. |
+| Humidity | yes | Indoor humidity. |
+| System status | yes | idle, heating, cooling or waiting. |
+| Connected | yes | Whether the cloud can reach the thermostat. It follows every poll and stays available while the thermostat is offline, so it can be used for alerts. |
+| Last reported | no (diagnostic) | When the thermostat last reported to the cloud. This may be an hour off if the cloud does not adjust its time zone offset for daylight saving time. |
+| Schedule | no (diagnostic) | Name of the active schedule. |
+
+The climate entity becomes unavailable when the cloud has reported the thermostat as not connected for two polls in a row, because the cloud keeps serving the last known values while a thermostat is offline.
+The thermostat does not report humidifier, auxiliary heat or fan-running state to the cloud, so those cannot be shown.
 
 ### HA 0.96 to 2021.4 
 There were minor changes to the climate platform between 0.96 and 2021.4. You can read thru release notes in this repository to find a version that works for you.
