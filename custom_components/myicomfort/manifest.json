@@ -4,11 +4,11 @@
   ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/thevoltagesource/LennoxiComfort",
+  "documentation": "https://github.com/jinserra/LennoxiComfort",
   "domain": "myicomfort",
   "integration_type": "hub",
   "iot_class": "Cloud Polling",
-  "issue_tracker": "https://github.com/thevoltagesource/LennoxiComfort/issues",
+  "issue_tracker": "https://github.com/jinserra/LennoxiComfort/issues",
   "name": "Lennox iComfort WiFI",
   "requirements": [],
   "version": "4.0.0"
