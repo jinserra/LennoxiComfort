@@ -190,3 +190,70 @@ async def test_diagnostics_redact_credentials_and_serials(hass, aioclient_mock):
     for secret in ("user@example.com", "'pw'", "TEST000001", "TEST000002", "Upstairs"):
         assert secret not in text
     assert "connection_status" in text
+
+
+async def test_diagnostics_redact_imported_zone_limits(hass, aioclient_mock):
+    entry = await _setup(hass, aioclient_mock)
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "zone_limits": {"TEST000001z0": {"min_temp": 50}}}
+    )
+    await hass.async_block_till_done()
+    text = str(await async_get_config_entry_diagnostics(hass, entry))
+    assert "TEST000001" not in text
+
+
+async def test_reimport_with_existing_entry_needs_no_cloud_login(hass, aioclient_mock):
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    _mock_cloud(aioclient_mock)
+    assert await async_setup_component(hass, "climate", YAML)
+    await hass.async_block_till_done()
+    # Pretend an earlier failed import left an issue behind.
+    ir.async_create_issue(
+        hass, DOMAIN, "deprecated_yaml_import_failed_cannot_connect",
+        is_fixable=False, severity=ir.IssueSeverity.WARNING,
+        translation_key="yaml_import_failed",
+    )
+    aioclient_mock.clear_requests()  # the cloud is "down": any request would fail
+    for item in YAML["climate"]:
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_IMPORT}, data=item
+        )
+        assert result["reason"] == "already_configured"
+    assert aioclient_mock.call_count == 0
+
+
+async def test_yaml_import_failure_issue_is_cleared_after_success(hass, aioclient_mock):
+    aioclient_mock.get(f"{BASE}GetSystemsInfo?UserId=user%40example.com", status=503)
+    assert await async_setup_component(hass, "climate", YAML)
+    await hass.async_block_till_done()
+    registry = ir.async_get(hass)
+    assert registry.async_get_issue(DOMAIN, "deprecated_yaml_import_failed_cannot_connect")
+
+    aioclient_mock.clear_requests()
+    _mock_cloud(aioclient_mock)
+    from custom_components.myicomfort.climate import async_setup_platform
+    await async_setup_platform(hass, YAML["climate"][0], lambda *_: None)
+    await hass.async_block_till_done()
+    assert registry.async_get_issue(DOMAIN, "deprecated_yaml_import_failed_cannot_connect") is None
+
+
+async def test_yaml_import_with_unknown_system_aborts(hass, aioclient_mock):
+    _mock_cloud(aioclient_mock)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_IMPORT},
+        data={**YAML["climate"][0], "system": 5},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "invalid_system"
+    assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_options_reject_min_not_below_max(hass, aioclient_mock):
+    entry = await _setup(hass, aioclient_mock)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"scan_interval": 60, "min_temp": 90, "max_temp": 60}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "min_not_below_max"}

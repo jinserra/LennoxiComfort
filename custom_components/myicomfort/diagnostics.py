@@ -10,9 +10,17 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
 from . import LennoxConfigEntry
-from .const import CONF_ZONE_NAMES
+from .const import CONF_ZONE_LIMITS, CONF_ZONE_NAMES
 
-TO_REDACT = {CONF_USERNAME, CONF_PASSWORD, CONF_ZONE_NAMES, "gateway_sn", "name"}
+# zone_names and zone_limits are keyed by <gateway serial>z<zone>, so the keys themselves leak.
+TO_REDACT = {
+    CONF_USERNAME,
+    CONF_PASSWORD,
+    CONF_ZONE_NAMES,
+    CONF_ZONE_LIMITS,
+    "gateway_sn",
+    "name",
+}
 
 
 async def async_get_config_entry_diagnostics(

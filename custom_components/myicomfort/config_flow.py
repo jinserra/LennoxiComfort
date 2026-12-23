@@ -10,6 +10,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.config_entries import (
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
@@ -163,13 +164,30 @@ class LennoxConfigFlow(ConfigFlow, domain=DOMAIN):
                 CONF_PASSWORD: import_data[CONF_PASSWORD],
                 CONF_SERVICE: import_data.get(CONF_SERVICE, SERVICE_LENNOX).lower(),
             }
-            systems, error = await self._async_check(data)
-            if error is not None or systems is None:
-                return self.async_abort(reason=error or "unknown")
+            unique_id = _unique_id(data[CONF_SERVICE], data[CONF_USERNAME])
+            await self.async_set_unique_id(unique_id, raise_on_progress=False)
+            existing = self.hass.config_entries.async_entry_for_domain_unique_id(
+                DOMAIN, unique_id
+            )
+
+            # An entry that is already running needs no cloud login: the YAML only
+            # runs again because its lines have not been removed yet.
+            if existing is not None and existing.state is ConfigEntryState.LOADED:
+                systems = [c.system for c in existing.runtime_data.coordinators]
+            else:
+                systems, error = await self._async_check(data)
+                if error is not None or systems is None:
+                    if existing is not None:
+                        # The account is configured; a failed check now is not an
+                        # import failure worth a repair issue.
+                        return self.async_abort(reason="already_configured")
+                    return self.async_abort(reason=error or "unknown")
 
             system_index = import_data.get("system", 0)
             if system_index >= len(systems):
-                system_index = 0
+                # Do not guess: a name or limits stored on the wrong thermostat
+                # would go unnoticed.
+                return self.async_abort(reason="invalid_system")
             uid = f"{systems[system_index].gateway_sn}z{import_data.get('zone', 0)}"
             names = {uid: import_data["name"]}
             limits = {
@@ -179,11 +197,6 @@ class LennoxConfigFlow(ConfigFlow, domain=DOMAIN):
             }
             zone_limits = {uid: limits} if limits else {}
 
-            unique_id = _unique_id(data[CONF_SERVICE], data[CONF_USERNAME])
-            await self.async_set_unique_id(unique_id, raise_on_progress=False)
-            existing = self.hass.config_entries.async_entry_for_domain_unique_id(
-                DOMAIN, unique_id
-            )
             if existing is not None:
                 merged_names = {**names, **existing.data.get(CONF_ZONE_NAMES, {})}
                 merged_limits = {**zone_limits, **existing.data.get(CONF_ZONE_LIMITS, {})}
@@ -219,10 +232,15 @@ class LennoxOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the options."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                data={k: v for k, v in user_input.items() if v is not None}
-            )
+            low, high = user_input.get(CONF_MIN_TEMP), user_input.get(CONF_MAX_TEMP)
+            if low is not None and high is not None and low >= high:
+                errors["base"] = "min_not_below_max"
+            else:
+                return self.async_create_entry(
+                    data={k: v for k, v in user_input.items() if v is not None}
+                )
         temp = NumberSelector(NumberSelectorConfig(mode=NumberSelectorMode.BOX, step=0.5))
         schema = vol.Schema(
             {
@@ -244,6 +262,7 @@ class LennoxOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                schema, self.config_entry.options
+                schema, user_input or self.config_entry.options
             ),
+            errors=errors,
         )

@@ -30,20 +30,24 @@
       "invalid_auth": "Username or password is incorrect.",
       "cannot_connect": "Cannot reach the thermostat cloud service.",
       "no_systems": "No thermostat systems were found on this account.",
-      "unknown": "Unexpected error."
+      "unknown": "Unexpected error.",
+      "invalid_system": "The YAML entry refers to a system that does not exist on the account."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Options",
-        "description": "Temperature limits are in the thermostat's own unit (°F or °C). Leave them empty to use the Home Assistant defaults.",
+        "description": "Temperature limits are in the thermostat's own unit (°F or °C). Leave them empty to use the Home Assistant defaults, or to keep the per-zone limits imported from YAML. A limit entered here applies to every zone and replaces the imported one.",
         "data": {
           "scan_interval": "Update interval (seconds)",
           "min_temp": "Minimum temperature",
           "max_temp": "Maximum temperature"
         }
       }
+    },
+    "error": {
+      "min_not_below_max": "The minimum temperature must be lower than the maximum."
     }
   },
   "selector": {

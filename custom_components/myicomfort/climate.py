@@ -4,7 +4,7 @@ Lennox iComfort WiFi Climate Component for Home Assisant.
 By Jacob Southard (github.com/thevoltagesource)
 Based on the work of Jerome Avondo (github.com/ut666)
 
-Tested against Home Assistant Version: 2026.10.4
+Tested against Home Assistant Version: 2026.12.3
 
 Notes:
   The away mode set points can only be set on the thermostat.  The code below
@@ -156,6 +156,14 @@ HVAC_ACTIONS = [HVACAction.IDLE, HVACAction.HEATING, HVACAction.COOLING]
 
 TEMP_UNITS = [UnitOfTemperature.FAHRENHEIT, UnitOfTemperature.CELSIUS]
 
+IMPORT_FAILURE_REASONS = (
+    "invalid_auth",
+    "cannot_connect",
+    "no_systems",
+    "unknown",
+    "invalid_system",
+)
+
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend(
     {
         vol.Required(CONF_USERNAME): cv.string,
@@ -184,6 +192,16 @@ async def async_setup_platform(
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_IMPORT}, data=config
     )
+    imported = (
+        result["type"] is FlowResultType.CREATE_ENTRY
+        or result.get("reason") == "already_configured"
+    )
+    if imported:
+        # A failed import from an earlier start must not linger once one works.
+        for reason in IMPORT_FAILURE_REASONS:
+            ir.async_delete_issue(
+                hass, DOMAIN, f"deprecated_yaml_import_failed_{reason}"
+            )
     if result["type"] is FlowResultType.ABORT and result["reason"] != "already_configured":
         ir.async_create_issue(
             hass,
