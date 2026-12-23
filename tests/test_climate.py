@@ -257,3 +257,85 @@ async def test_single_bad_poll_does_not_stick(hass, aioclient_mock):
     for payload, secs in ((bad, 61), (good, 130), (bad, 200), (good, 270)):
         await poll(payload, secs)
         assert hass.states.get("climate.upstairs").state != STATE_UNAVAILABLE
+
+
+async def _poll(hass, aioclient_mock, s1, seconds):
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000002&TempUnit=0",
+                       json=load_fixture_json("get_tstat_info_list_system2.json"))
+    aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0", json=s1)
+    aioclient_mock.put(f"{BASE}SetTStatInfo", json={})
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+async def test_stale_poll_does_not_undo_a_write(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    old = load_fixture_json("get_tstat_info_list_system1.json")
+    await hass.services.async_call(
+        "climate", "set_temperature",
+        {"entity_id": "climate.upstairs", ATTR_TARGET_TEMP_LOW: 70, ATTR_TARGET_TEMP_HIGH: 80},
+        blocking=True)
+    # A poll arrives before the cloud has applied the write: it still shows old values.
+    await _poll(hass, aioclient_mock, old, 61)
+    attrs = hass.states.get("climate.upstairs").attributes
+    assert (attrs[ATTR_TARGET_TEMP_LOW], attrs[ATTR_TARGET_TEMP_HIGH]) == (70, 80)
+
+    # A following write (fan) must carry the new set points, not the stale ones.
+    await hass.services.async_call(
+        "climate", "set_fan_mode", {"entity_id": "climate.upstairs", "fan_mode": "on"},
+        blocking=True)
+    body = _puts(aioclient_mock)[-1][2]
+    assert (body["Heat_Set_Point"], body["Cool_Set_Point"]) == (70, 80)
+
+
+async def test_pending_value_dropped_once_cloud_confirms(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    await hass.services.async_call(
+        "climate", "set_temperature",
+        {"entity_id": "climate.upstairs", ATTR_TARGET_TEMP_LOW: 70, ATTR_TARGET_TEMP_HIGH: 80},
+        blocking=True)
+    confirmed = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    confirmed["tStatInfo"][0]["Heat_Set_Point"] = 70
+    confirmed["tStatInfo"][0]["Cool_Set_Point"] = 80
+    await _poll(hass, aioclient_mock, confirmed, 61)
+    # Someone changes the set point on the thermostat itself: the cloud value wins.
+    changed = copy.deepcopy(confirmed)
+    changed["tStatInfo"][0]["Heat_Set_Point"] = 66
+    await _poll(hass, aioclient_mock, changed, 130)
+    assert hass.states.get("climate.upstairs").attributes[ATTR_TARGET_TEMP_LOW] == 66
+
+
+async def test_pending_value_expires(hass, aioclient_mock, monkeypatch):
+    from custom_components.myicomfort import coordinator as coord
+
+    clock = [1000.0]
+    monkeypatch.setattr(coord, "_now", lambda: clock[0])
+    await _setup(hass, aioclient_mock)
+    old = load_fixture_json("get_tstat_info_list_system1.json")
+    await hass.services.async_call(
+        "climate", "set_temperature",
+        {"entity_id": "climate.upstairs", ATTR_TARGET_TEMP_LOW: 70, ATTR_TARGET_TEMP_HIGH: 80},
+        blocking=True)
+    clock[0] += coord.PENDING_TIMEOUT + 1  # the cloud never applied it
+    await _poll(hass, aioclient_mock, old, 61)
+    attrs = hass.states.get("climate.upstairs").attributes
+    assert attrs[ATTR_TARGET_TEMP_LOW] != 70
+
+
+async def test_away_mode_applies_to_every_zone_of_the_system(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    coordinator = hass.data["climate"].get_entity("climate.upstairs").coordinator
+    coordinator.apply_changes(coordinator.data, away_mode=1)
+    assert all(z.away_mode == 1 for z in coordinator.data.values())
+
+
+async def test_unknown_cloud_values_give_unknown_not_errors(hass, aioclient_mock):
+    s1 = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    s1["tStatInfo"][0]["Operation_Mode"] = 9
+    s1["tStatInfo"][0]["System_Status"] = 9
+    s1["tStatInfo"][0]["Fan_Mode"] = 9
+    await _setup(hass, aioclient_mock, s1=s1)
+    state = hass.states.get("climate.upstairs")
+    assert state.state == "unknown"
+    assert state.attributes.get("hvac_action") is None

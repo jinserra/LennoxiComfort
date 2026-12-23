@@ -324,7 +324,7 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             return None
         if status.op_mode == 4:
             return HVACMode.HEAT
-        return HVAC_MODES[status.op_mode]
+        return HVAC_MODES[status.op_mode] if 0 <= status.op_mode < len(HVAC_MODES) else None
 
     @property
     def hvac_action(self) -> HVACAction | None:
@@ -334,7 +334,9 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             return None
         if status.system_status == 3:
             return HVACAction.IDLE
-        return HVAC_ACTIONS[status.system_status]
+        if 0 <= status.system_status < len(HVAC_ACTIONS):
+            return HVAC_ACTIONS[status.system_status]
+        return None
 
     @property
     def preset_mode(self) -> str | None:
@@ -348,7 +350,9 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
     def fan_mode(self) -> str | None:
         """Return the current fan mode."""
         status = self._status
-        return FAN_MODES[status.fan_mode] if status else None
+        if status is None or not 0 <= status.fan_mode < len(FAN_MODES):
+            return None
+        return FAN_MODES[status.fan_mode]
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature(s)."""
@@ -399,7 +403,8 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             )
         except LennoxICloudError as err:
             raise HomeAssistantError(f"Could not set away mode: {err}") from err
-        self._apply(replace(status, away_mode=int(away)))
+        # Away mode is a property of the whole system, not of one zone.
+        self.coordinator.apply_changes(self.coordinator.data, away_mode=int(away))
 
     def _require_status(self) -> ZoneStatus:
         status = self._status
@@ -410,8 +415,8 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
     async def _async_write(self, status: ZoneStatus, **changes: Any) -> None:
         """Push settings to the cloud, then show them straight away.
 
-        The cloud echoes a change on the next poll, so the new values are applied
-        optimistically and confirmed by the regular update.
+        The cloud takes up to about one poll to reflect a change, so the coordinator
+        keeps the new values on screen until a poll confirms them.
         """
         values = {
             "heat_set_point": status.heat_set_point,
@@ -429,10 +434,4 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             )
         except LennoxICloudError as err:
             raise HomeAssistantError(f"Could not update thermostat: {err}") from err
-        self._apply(replace(status, **values))
-
-    def _apply(self, status: ZoneStatus) -> None:
-        """Publish an optimistic zone update to all listeners."""
-        data = dict(self.coordinator.data)
-        data[self._zone] = status
-        self.coordinator.async_set_updated_data(data)
+        self.coordinator.apply_changes([self._zone], **values)

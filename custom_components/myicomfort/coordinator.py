@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import replace
 from datetime import timedelta
 import logging
+import time
+from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -30,6 +34,13 @@ CONNECTION_BAD = "BAD"
 # Consecutive BAD polls before a zone is treated as unavailable. A single bad
 # reading is common and usually clears on the next poll.
 BAD_POLLS_BEFORE_UNAVAILABLE = 2
+# How long a value we wrote is kept on screen while the cloud still reports the
+# old one. The cloud needs up to about one poll to reflect a change.
+PENDING_TIMEOUT = 90.0
+
+
+def _now() -> float:
+    return time.monotonic()
 
 
 class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
@@ -53,6 +64,9 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         self.system = system
         self._connection: dict[int, str | None] = {}
         self._bad_polls: dict[int, int] = {}
+        # zone -> field -> (value written, expiry). Overlaid on polled data until
+        # the cloud reports the same value or the entry expires.
+        self._pending: dict[int, dict[str, tuple[Any, float]]] = {}
 
     async def _async_update_data(self) -> dict[int, ZoneStatus]:
         try:
@@ -63,7 +77,44 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
             raise UpdateFailed(str(err)) from err
         self._log_connection_changes(zones)
         self._count_bad_polls(zones)
-        return {zone.zone: zone for zone in zones}
+        return {zone.zone: zone for zone in self._overlay_pending(zones)}
+
+    def _overlay_pending(self, zones: list[ZoneStatus]) -> list[ZoneStatus]:
+        """Keep values we wrote until the cloud confirms them (or they expire).
+
+        Without this a poll that lands before the cloud has applied a write puts
+        the old value back, and the next write would send that old value again.
+        """
+        now = _now()
+        result = []
+        for status in zones:
+            pending = self._pending.get(status.zone)
+            if pending:
+                pending = {
+                    field: (value, expiry)
+                    for field, (value, expiry) in pending.items()
+                    if getattr(status, field) != value and expiry > now
+                }
+                self._pending[status.zone] = pending
+                if pending:
+                    status = replace(
+                        status, **{f: value for f, (value, _) in pending.items()}
+                    )
+            result.append(status)
+        return result
+
+    def apply_changes(self, zones: Iterable[int], **changes: Any) -> None:
+        """Show values that were just written to the cloud and publish them."""
+        expiry = _now() + PENDING_TIMEOUT
+        data = dict(self.data)
+        for zone in zones:
+            if zone not in data:
+                continue
+            pending = self._pending.setdefault(zone, {})
+            for field, value in changes.items():
+                pending[field] = (value, expiry)
+            data[zone] = replace(data[zone], **changes)
+        self.async_set_updated_data(data)
 
     def _count_bad_polls(self, zones: list[ZoneStatus]) -> None:
         """Track consecutive polls in which the cloud reported each zone as BAD."""
