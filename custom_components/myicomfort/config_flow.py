@@ -40,6 +40,7 @@ from .const import (
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
     SERVICE_LENNOX,
+    SERVICE_TITLES,
     SERVICES,
 )
 
@@ -62,6 +63,10 @@ USER_SCHEMA = vol.Schema(
 
 def _unique_id(service: str, username: str) -> str:
     return f"{service.lower()}:{username.strip().lower()}"
+
+
+def _title(service: str) -> str:
+    return SERVICE_TITLES.get(service, SERVICE_TITLES[SERVICE_LENNOX])
 
 
 async def _validate(
@@ -116,7 +121,7 @@ class LennoxConfigFlow(ConfigFlow, domain=DOMAIN):
             _, error = await self._async_check(user_input)
             if error is None:
                 return self.async_create_entry(
-                    title=user_input[CONF_USERNAME].strip(), data=user_input
+                    title=_title(user_input[CONF_SERVICE]), data=user_input
                 )
             errors["base"] = error
         return self.async_show_form(
@@ -214,7 +219,7 @@ class LennoxConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="already_configured")
 
             return self.async_create_entry(
-                title=data[CONF_USERNAME].strip(),
+                title=_title(data[CONF_SERVICE]),
                 data={**data, CONF_ZONE_NAMES: names, CONF_ZONE_LIMITS: zone_limits},
             )
 

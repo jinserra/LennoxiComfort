@@ -2,8 +2,12 @@
 
 import copy
 from datetime import datetime, timezone
+import traceback
 
+import aiohttp
+from multidict import CIMultiDict, CIMultiDictProxy
 import pytest
+from yarl import URL
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -170,3 +174,22 @@ async def test_zone_exposes_schedule_and_connection_fields(hass, aioclient_mock)
     assert zone.schedule_name == "Winter"  # Program_Schedule_Selection 1 in the fixture
     assert zone.program_schedule_selection == 1
     assert zone.connection_status == "GOOD"
+
+
+@pytest.mark.parametrize("message", ["", "Redirected too often"])
+async def test_connection_error_hides_login_and_serial(hass, aioclient_mock, message):
+    """aiohttp puts the request headers and URL in its errors; ours must not."""
+    login = "dXNlckBleGFtcGxlLmNvbTpwdw=="  # user@example.com:pw
+    url = URL(_status_url(SN1, 0))
+    headers = CIMultiDictProxy(CIMultiDict({"Authorization": f"Basic {login}"}))
+    error = aiohttp.TooManyRedirects(
+        aiohttp.RequestInfo(url, "GET", headers, url), (), message=message
+    )
+    assert login in repr(error)  # the danger this test guards against
+    aioclient_mock.get(str(url), exc=error)
+    with pytest.raises(CannotConnect) as raised:
+        await _client(hass).async_get_status(SN1)
+    logged = repr(raised.value) + "".join(traceback.format_exception(raised.value))
+    assert login not in logged
+    assert SN1 not in logged
+    assert "TooManyRedirects" in str(raised.value)

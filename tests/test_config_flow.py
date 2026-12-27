@@ -35,7 +35,7 @@ async def test_user_flow_creates_entry_with_every_zone(hass, aioclient_mock):
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(result["flow_id"], USER)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "user@example.com"
+    assert result["title"] == "Lennox iComfort"  # not the account email
     await hass.async_block_till_done()
     # No YAML names: entities are named from the cloud (system name + zone).
     assert hass.states.get("climate.system_1") is not None
@@ -93,6 +93,7 @@ async def test_yaml_import_merges_zones_and_keeps_entity_ids(hass, aioclient_moc
         "TEST000001z0": "Upstairs",
         "TEST000002z0": "Downstairs",
     }
+    assert entries[0].title == "Lennox iComfort"  # not the account email
     assert entries[0].state is ConfigEntryState.LOADED
     assert hass.states.get("climate.upstairs").attributes["friendly_name"] == "Upstairs"
     assert hass.states.get("climate.downstairs").attributes["friendly_name"] == "Downstairs"

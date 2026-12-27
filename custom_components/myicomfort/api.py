@@ -215,10 +215,16 @@ class LennoxICloudClient:
                 return await resp.json(content_type=None)
         except LennoxICloudError:
             raise
+        # aiohttp errors can carry the request headers (the login) and the URL (the
+        # serial number or username), so only the error type may reach the logs.
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise CannotConnect(f"Cannot reach cloud service: {err!r}") from err
+            raise CannotConnect(
+                f"Cannot reach cloud service: {type(err).__name__}"
+            ) from None
         except ValueError as err:
-            raise CannotConnect(f"Invalid response from cloud service: {err!r}") from err
+            raise CannotConnect(
+                f"Invalid response from cloud service: {type(err).__name__}"
+            ) from None
 
     async def async_get_systems(self) -> list[System]:
         """Return the systems (gateways) on the account."""

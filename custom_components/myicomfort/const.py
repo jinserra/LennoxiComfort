@@ -12,6 +12,11 @@ CONF_ZONE_NAMES = "zone_names"
 SERVICE_LENNOX = "lennox"
 SERVICE_AIREASE = "airease"
 SERVICES = [SERVICE_LENNOX, SERVICE_AIREASE]
+# Config entry titles. The account email is not used: titles show up in the UI and logs.
+SERVICE_TITLES = {
+    SERVICE_LENNOX: "Lennox iComfort",
+    SERVICE_AIREASE: "AirEase Comfort Sync",
+}
 
 DEFAULT_SCAN_INTERVAL = 60  # seconds
 MIN_SCAN_INTERVAL = 30

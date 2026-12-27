@@ -90,7 +90,8 @@ Change log:
 
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 import logging
 from typing import Any
 
@@ -125,7 +126,7 @@ from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import LennoxConfigEntry
-from .api import ZoneStatus
+from .api import LennoxICloudError, ZoneStatus
 from .const import (
     CONF_MAX_TEMP,
     CONF_MIN_TEMP,
@@ -416,42 +417,42 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature(s)."""
-        status = self._require_status()
-        if status.away_mode:
-            return
         temperature = kwargs.get(ATTR_TEMPERATURE)
         low = kwargs.get(ATTR_TARGET_TEMP_LOW)
         high = kwargs.get(ATTR_TARGET_TEMP_HIGH)
-        heat, cool = status.heat_set_point, status.cool_set_point
+        async with self._current_settings() as status:
+            if status.away_mode:
+                return
+            heat, cool = status.heat_set_point, status.cool_set_point
 
-        if temperature is not None and status.op_mode != 3:
-            if status.op_mode == 2:
-                cool = temperature
-            elif status.op_mode in (1, 4):
-                heat = temperature
-        elif low is not None or high is not None:
-            values = [v for v in (low, high) if v is not None]
-            if low is not None and high is not None:
-                heat, cool = min(values), max(values)
-            elif low is not None:
-                heat = low
-            else:
-                cool = high
-        await self._async_write(status, heat_set_point=heat, cool_set_point=cool)
+            if temperature is not None and status.op_mode != 3:
+                if status.op_mode == 2:
+                    cool = temperature
+                elif status.op_mode in (1, 4):
+                    heat = temperature
+            elif low is not None or high is not None:
+                values = [v for v in (low, high) if v is not None]
+                if low is not None and high is not None:
+                    heat, cool = min(values), max(values)
+                elif low is not None:
+                    heat = low
+                else:
+                    cool = high
+            await self._async_write(status, heat_set_point=heat, cool_set_point=cool)
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         """Set new fan mode."""
-        status = self._require_status()
-        if status.away_mode:
-            return
-        await self._async_write(status, fan_mode=FAN_MODES.index(fan_mode))
+        async with self._current_settings() as status:
+            if status.away_mode:
+                return
+            await self._async_write(status, fan_mode=FAN_MODES.index(fan_mode))
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new hvac operation mode."""
-        status = self._require_status()
-        if status.away_mode:
-            return
-        await self._async_write(status, op_mode=HVAC_MODES.index(hvac_mode))
+        async with self._current_settings() as status:
+            if status.away_mode:
+                return
+            await self._async_write(status, op_mode=HVAC_MODES.index(hvac_mode))
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set new preset mode (away on/off)."""
@@ -465,6 +466,22 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             raise HomeAssistantError(f"Could not set away mode: {err}") from err
         # Away mode is a property of the whole system, not of one zone.
         self.coordinator.apply_changes(self.coordinator.data, away_mode=int(away))
+
+    @asynccontextmanager
+    async def _current_settings(self) -> AsyncIterator[ZoneStatus]:
+        """Read the settings afresh and keep other writes out until this one is done.
+
+        The cloud expects the full settings on every write, so writing from the last
+        poll could undo a change made at the thermostat since then.
+        """
+        async with self.coordinator.write_lock:
+            try:
+                await self.coordinator.async_read_before_write()
+            except LennoxICloudError as err:
+                raise HomeAssistantError(
+                    f"Nothing was changed: could not read the current settings: {err}"
+                ) from err
+            yield self._require_status()
 
     def _require_status(self) -> ZoneStatus:
         status = self._status
@@ -494,4 +511,4 @@ class LennoxClimate(CoordinatorEntity[LennoxCoordinator], ClimateEntity):
             )
         except LennoxICloudError as err:
             raise HomeAssistantError(f"Could not update thermostat: {err}") from err
-        self.coordinator.apply_changes([self._zone], **values)
+        self.coordinator.apply_changes([self._zone], **changes)

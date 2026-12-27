@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
 from dataclasses import replace
 from datetime import timedelta
@@ -34,6 +35,9 @@ BAD_POLLS_BEFORE_UNAVAILABLE = 2
 # How long a value we wrote is kept on screen while the cloud still reports the
 # old one. The cloud needs up to about one poll to reflect a change.
 PENDING_TIMEOUT = 90.0
+# Consecutive polls the cloud must reject the login before we ask for a new password.
+# Home Assistant stops polling at that point, so one false rejection must not count.
+AUTH_FAILURES_BEFORE_REAUTH = 3
 
 
 def _now() -> float:
@@ -66,17 +70,38 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         # zone -> field -> (value written, expiry). Overlaid on polled data until
         # the cloud reports the same value or the entry expires.
         self._pending: dict[int, dict[str, tuple[Any, float]]] = {}
+        self._auth_failures = 0
+        # Held while settings are read, changed and written back, because every write
+        # sends the full settings and would undo another write running alongside it.
+        self.write_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> dict[int, ZoneStatus]:
         try:
             zones = await self.client.async_get_status(self.system.gateway_sn)
         except AuthError as err:
+            self._auth_failures += 1
+            if self._auth_failures < AUTH_FAILURES_BEFORE_REAUTH:
+                raise UpdateFailed(
+                    f"Login rejected ({self._auth_failures} of "
+                    f"{AUTH_FAILURES_BEFORE_REAUTH} before asking for a new password)"
+                ) from err
             raise ConfigEntryAuthFailed("Username or password incorrect") from err
         except (CannotConnect, LennoxICloudError) as err:
             raise UpdateFailed(str(err)) from err
+        self._auth_failures = 0
         self._log_connection_changes(zones)
         self._count_bad_polls(zones)
         return {zone.zone: zone for zone in self._overlay_pending(zones)}
+
+    async def async_read_before_write(self) -> None:
+        """Fetch the current settings, so a write does not send outdated ones.
+
+        Raises LennoxICloudError. Not counted as a poll for the connection status.
+        """
+        zones = await self.client.async_get_status(self.system.gateway_sn)
+        self.async_set_updated_data(
+            {zone.zone: zone for zone in self._overlay_pending(zones)}
+        )
 
     def _overlay_pending(self, zones: list[ZoneStatus]) -> list[ZoneStatus]:
         """Keep values we wrote until the cloud confirms them (or they expire).
@@ -103,7 +128,12 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
         return result
 
     def apply_changes(self, zones: Iterable[int], **changes: Any) -> None:
-        """Show values that were just written to the cloud and publish them."""
+        """Show values that were just written to the cloud and publish them.
+
+        Only values that differ from the cloud's are held as pending. Holding the
+        rest would hide a change made at the thermostat, and the next write would
+        then undo it.
+        """
         expiry = _now() + PENDING_TIMEOUT
         data = dict(self.data)
         for zone in zones:
@@ -111,7 +141,8 @@ class LennoxCoordinator(DataUpdateCoordinator[dict[int, ZoneStatus]]):
                 continue
             pending = self._pending.setdefault(zone, {})
             for field, value in changes.items():
-                pending[field] = (value, expiry)
+                if field in pending or getattr(data[zone], field) != value:
+                    pending[field] = (value, expiry)
             data[zone] = replace(data[zone], **changes)
         self.async_set_updated_data(data)
 
