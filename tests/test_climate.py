@@ -1,5 +1,6 @@
 """Tests for the climate entities and the coordinator ."""
 
+import asyncio
 from datetime import timedelta
 
 import copy
@@ -8,6 +9,7 @@ import pytest
 from homeassistant.components.climate import ATTR_TARGET_TEMP_HIGH, ATTR_TARGET_TEMP_LOW
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -31,6 +33,18 @@ YAML = {
 }
 
 
+# Program number -> heat, cool, fan, for the programs in the fixtures.
+PROGRAMS = {1: (66.0, 85.0, 0), 2: (50.0, 71.0, 2), 3: (55.0, 88.0, 0)}
+
+
+# The limits a real thermostat reported, in degrees F.
+LIMITS = {
+    "Heat_Set_Point_Low_Limit": 40.0, "Heat_Set_Point_High_Limit": 73.0,
+    "Cool_Set_Point_Low_Limit": 69.0, "Cool_Set_Point_High_Limit": 99.0,
+    "Heat_Cool_Dead_Band": 5.0, "ReturnStatus": "SUCCESS",
+}
+
+
 def _mock_cloud(aioclient_mock, s1=None, s2=None):
     aioclient_mock.get(f"{BASE}GetSystemsInfo?UserId=user%40example.com",
                        json=load_fixture_json("get_systems_info.json"))
@@ -38,6 +52,14 @@ def _mock_cloud(aioclient_mock, s1=None, s2=None):
                        json=s1 or load_fixture_json("get_tstat_info_list_system1.json"))
     aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000002&TempUnit=0",
                        json=s2 or load_fixture_json("get_tstat_info_list_system2.json"))
+    for sn in ("TEST000001", "TEST000002"):
+        aioclient_mock.get(f"{BASE}GetGatewayInfo?gatewaysn={sn}&TempUnit=0", json=LIMITS)
+        for number, (heat, cool, fan) in PROGRAMS.items():
+            aioclient_mock.get(
+                f"{BASE}GetProgramInfo?gatewaysn={sn}&ScheduleNum={number}&TempUnit=0",
+                json={"GatewaySN": sn, "ScheduleNum": number, "Heat_Set_Point": heat,
+                      "Cool_Set_Point": cool, "Fan_Mode": fan, "ReturnStatus": "SUCCESS"})
+    aioclient_mock.put(f"{BASE}SetProgramInfoNew", json={"ReturnStatus": "1"})
     aioclient_mock.put(f"{BASE}SetTStatInfo", json={})
     aioclient_mock.put(f"{BASE}SetAwayModeNew?gatewaysn=TEST000001&awaymode=1", json={})
     aioclient_mock.put(f"{BASE}SetAwayModeNew?gatewaysn=TEST000001&awaymode=0", json={})
@@ -358,3 +380,111 @@ async def test_unknown_cloud_values_give_unknown_not_errors(hass, aioclient_mock
     state = hass.states.get("climate.upstairs")
     assert state.state == "unknown"
     assert state.attributes.get("hvac_action") is None
+
+
+async def _poll_status(hass, aioclient_mock, seconds, status=200):
+    """Poll once, with system 1 answering with the given HTTP status."""
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000002&TempUnit=0",
+                       json=load_fixture_json("get_tstat_info_list_system2.json"))
+    aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0", status=status,
+                       json=load_fixture_json("get_tstat_info_list_system1.json"))
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+async def test_brief_login_rejections_recover_without_reauth(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    # Two rejections, a success, two more: never three in a row.
+    for seconds, status in ((61, 401), (130, 401), (200, 200), (270, 401), (340, 401), (410, 200)):
+        await _poll_status(hass, aioclient_mock, seconds, status)
+        expected = "heat_cool" if status == 200 else STATE_UNAVAILABLE
+        assert hass.states.get("climate.upstairs").state == expected
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_repeated_login_rejections_ask_for_password(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    for seconds in (61, 130):
+        await _poll_status(hass, aioclient_mock, seconds, 401)
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    await _poll_status(hass, aioclient_mock, 200, 401)
+    assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
+
+
+async def _set_fan(hass, fan_mode):
+    await hass.services.async_call(
+        "climate", "set_fan_mode", {"entity_id": "climate.upstairs", "fan_mode": fan_mode},
+        blocking=True)
+
+
+async def test_fan_write_does_not_hide_a_later_thermostat_change(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    await _set_fan(hass, "Circulate")
+    changed = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    changed["tStatInfo"][0].update(Fan_Mode=2, Heat_Set_Point=72)
+    await _poll(hass, aioclient_mock, changed, 61)
+    assert hass.states.get("climate.upstairs").attributes[ATTR_TARGET_TEMP_LOW] == 72
+
+
+async def test_write_keeps_a_thermostat_change_made_since_the_last_poll(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    changed = copy.deepcopy(load_fixture_json("get_tstat_info_list_system1.json"))
+    changed["tStatInfo"][0]["Heat_Set_Point"] = 72
+    aioclient_mock.clear_requests()
+    _mock_cloud(aioclient_mock, s1=changed)  # no poll happens before the write
+    await _set_fan(hass, "Circulate")
+    (_, _, data, _), = _puts(aioclient_mock)
+    assert (data["Heat_Set_Point"], data["Fan_Mode"]) == (72, 2)
+    assert hass.states.get("climate.upstairs").attributes[ATTR_TARGET_TEMP_LOW] == 72
+
+
+async def test_nothing_is_written_when_current_settings_cannot_be_read(hass, aioclient_mock):
+    await _setup(hass, aioclient_mock)
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0", status=503)
+    aioclient_mock.put(f"{BASE}SetTStatInfo", json={})
+    with pytest.raises(HomeAssistantError):
+        await _set_fan(hass, "Circulate")
+    assert _puts(aioclient_mock) == []
+
+
+async def test_simultaneous_writes_do_not_undo_each_other(hass, aioclient_mock, monkeypatch):
+    await _setup(hass, aioclient_mock)
+    entity = hass.data["climate"].get_entity("climate.upstairs")
+    sent = []
+
+    async def slow_write(*_args, **values):
+        await asyncio.sleep(0.01)
+        sent.append(values)
+
+    monkeypatch.setattr(entity.coordinator.client, "async_set_tstat", slow_write)
+    await asyncio.gather(
+        entity.async_set_temperature(**{ATTR_TARGET_TEMP_LOW: 70, ATTR_TARGET_TEMP_HIGH: 80}),
+        entity.async_set_fan_mode("Circulate"),
+    )
+    last = sent[-1]
+    assert (last["heat_set_point"], last["cool_set_point"], last["fan_mode"]) == (70, 80, 2)
+
+
+@pytest.mark.parametrize(
+    ("service", "data", "endpoint"),
+    [
+        ("set_fan_mode", {"fan_mode": "Circulate"}, "SetTStatInfo"),
+        ("set_preset_mode", {"preset_mode": "away"}, "SetAwayModeNew?gatewaysn=TEST000001&awaymode=1"),
+    ],
+)
+async def test_failed_write_is_reported_and_not_shown_as_done(
+    hass, aioclient_mock, service, data, endpoint
+):
+    await _setup(hass, aioclient_mock)
+    before = hass.states.get("climate.upstairs").attributes
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{BASE}GetTStatInfoList?gatewaysn=TEST000001&TempUnit=0",
+                       json=load_fixture_json("get_tstat_info_list_system1.json"))
+    aioclient_mock.put(f"{BASE}{endpoint}", status=503)
+    with pytest.raises(HomeAssistantError, match="HTTP 503"):
+        await hass.services.async_call(
+            "climate", service, {"entity_id": "climate.upstairs", **data}, blocking=True)
+    after = hass.states.get("climate.upstairs").attributes
+    assert (after["fan_mode"], after["preset_mode"]) == (before["fan_mode"], before["preset_mode"])

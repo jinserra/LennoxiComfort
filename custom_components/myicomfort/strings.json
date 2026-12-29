@@ -38,7 +38,7 @@
     "step": {
       "init": {
         "title": "Options",
-        "description": "Temperature limits are in the thermostat's own unit (°F or °C). Leave them empty to use the Home Assistant defaults, or to keep the per-zone limits imported from YAML. A limit entered here applies to every zone and replaces the imported one.",
+        "description": "Temperature limits are in the thermostat's own unit (°F or °C). They are only used until the thermostat's own limits have been read. Leave them empty to use the Home Assistant defaults, or to keep the per-zone limits imported from YAML. A limit entered here applies to every zone and replaces the imported one.",
         "data": {
           "scan_interval": "Update interval (seconds)",
           "min_temp": "Minimum temperature",
@@ -69,6 +69,14 @@
     }
   },
   "entity": {
+    "select": {
+      "program": {
+        "name": "Program",
+        "state": {
+          "manual": "Manual"
+        }
+      }
+    },
     "sensor": {
       "temperature": {
         "name": "Temperature"

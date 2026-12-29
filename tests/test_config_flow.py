@@ -22,6 +22,12 @@ BASE = LENNOX_SERVICE_URL
 USER = {"username": "user@example.com", "password": "pw", "cloud_svc": "lennox"}
 
 
+def _no_thermostat_limits(aioclient_mock):
+    """Keep the configured limits in use: the thermostat's own would replace them."""
+    for sn in ("TEST000001", "TEST000002"):
+        aioclient_mock.get(f"{BASE}GetGatewayInfo?gatewaysn={sn}&TempUnit=0", status=503)
+
+
 async def _start_user_flow(hass):
     return await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -35,7 +41,7 @@ async def test_user_flow_creates_entry_with_every_zone(hass, aioclient_mock):
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(result["flow_id"], USER)
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["title"] == "user@example.com"
+    assert result["title"] == "Lennox iComfort"  # not the account email
     await hass.async_block_till_done()
     # No YAML names: entities are named from the cloud (system name + zone).
     assert hass.states.get("climate.system_1") is not None
@@ -93,6 +99,7 @@ async def test_yaml_import_merges_zones_and_keeps_entity_ids(hass, aioclient_moc
         "TEST000001z0": "Upstairs",
         "TEST000002z0": "Downstairs",
     }
+    assert entries[0].title == "Lennox iComfort"  # not the account email
     assert entries[0].state is ConfigEntryState.LOADED
     assert hass.states.get("climate.upstairs").attributes["friendly_name"] == "Upstairs"
     assert hass.states.get("climate.downstairs").attributes["friendly_name"] == "Downstairs"
@@ -101,6 +108,7 @@ async def test_yaml_import_merges_zones_and_keeps_entity_ids(hass, aioclient_moc
 
 
 async def test_yaml_import_carries_temperature_limits(hass, aioclient_mock):
+    _no_thermostat_limits(aioclient_mock)
     hass.config.units = US_CUSTOMARY_SYSTEM
     _mock_cloud(aioclient_mock)
     yaml = {"climate": [{**YAML["climate"][0], "min_temp": 50, "max_temp": 90}]}
@@ -114,6 +122,7 @@ async def test_yaml_import_carries_temperature_limits(hass, aioclient_mock):
 
 
 async def test_yaml_import_keeps_limits_per_zone(hass, aioclient_mock):
+    _no_thermostat_limits(aioclient_mock)
     hass.config.units = US_CUSTOMARY_SYSTEM
     _mock_cloud(aioclient_mock)
     yaml = {"climate": [
@@ -139,6 +148,7 @@ async def test_yaml_import_bad_credentials_creates_issue(hass, aioclient_mock):
 
 
 async def test_options_change_reloads_with_new_limits(hass, aioclient_mock):
+    _no_thermostat_limits(aioclient_mock)
     entry = await _setup(hass, aioclient_mock)
     assert hass.states.get("climate.upstairs").attributes["max_temp"] != 80
 

@@ -33,6 +33,19 @@ SERVICE_URLS = {"lennox": LENNOX_SERVICE_URL, "airease": AIREASE_SERVICE_URL}
 
 DEFAULT_TIMEOUT = 15
 
+# Fixed safety limits in degrees F. Nothing outside them is ever sent, whatever the
+# cloud, the configuration or an automation says.
+SAFE_HEAT_LOW_F = 40.0
+SAFE_HEAT_HIGH_F = 80.0
+SAFE_COOL_LOW_F = 60.0
+SAFE_COOL_HIGH_F = 90.0
+
+# Program_Schedule_Mode. The selection is reported in both modes.
+PROGRAM_MODE_MANUAL = "0"
+PROGRAM_MODE_ON = "1"
+# Names with a meaning of their own in the preset list or the program selector.
+RESERVED_PROGRAM_NAMES = ("none", "away", "manual")
+
 _DOTNET_DATE = re.compile(r"/Date\((-?\d+)([+-]\d{4})?\)/")
 
 
@@ -60,6 +73,101 @@ class System:
 
 
 @dataclass(frozen=True)
+class Program:
+    """A program (schedule) stored on the thermostat."""
+
+    number: int
+    name: str
+
+
+@dataclass(frozen=True)
+class ProgramSettings:
+    """The values the cloud reports for a program.
+
+    The cloud gives one set per program, without times. A program can have several
+    periods, and it is unknown which one these values belong to.
+    """
+
+    heat_set_point: float
+    cool_set_point: float
+    fan_mode: int
+
+
+def _safety_limits(unit: int) -> tuple[float, float, float, float]:
+    """Return the lowest and highest heat, then cool, set point in a unit."""
+    limits = (SAFE_HEAT_LOW_F, SAFE_HEAT_HIGH_F, SAFE_COOL_LOW_F, SAFE_COOL_HIGH_F)
+    if unit == 1:
+        return tuple((value - 32) / 1.8 for value in limits)
+    return limits
+
+
+def safety_problem(heat: float, cool: float, unit: int) -> str | None:
+    """Return why set points break the safety limits, or None if they do not.
+
+    Both are checked in every mode, because every write sends both.
+    """
+    heat_low, heat_high, cool_low, cool_high = _safety_limits(unit)
+    # Written so that NaN fails every check.
+    if not heat >= heat_low:
+        return f"heat to {heat:g} is below the safety limit of {heat_low:.3g}"
+    if not heat <= heat_high:
+        return f"heat to {heat:g} is above the safety limit of {heat_high:.3g}"
+    if not cool >= cool_low:
+        return f"cool to {cool:g} is below the safety limit of {cool_low:.3g}"
+    if not cool <= cool_high:
+        return f"cool to {cool:g} is above the safety limit of {cool_high:.3g}"
+    return None
+
+
+def _require_safe(heat: float, cool: float, unit: int) -> None:
+    if problem := safety_problem(heat, cool, unit):
+        raise LennoxICloudError(problem)
+
+
+def safe_range(low: float, high: float, op_mode: int, unit: int) -> tuple[float, float]:
+    """Narrow the range of the dial in a mode to the safety limits."""
+    heat_low, heat_high, cool_low, cool_high = _safety_limits(unit)
+    if op_mode == 2:
+        return max(low, cool_low), min(high, cool_high)
+    if op_mode in (1, 4):
+        return max(low, heat_low), min(high, heat_high)
+    return max(low, heat_low), min(high, cool_high)
+
+
+@dataclass(frozen=True)
+class SetPointLimits:
+    """The set points the thermostat accepts."""
+
+    heat_low: float
+    heat_high: float
+    cool_low: float
+    cool_high: float
+    dead_band: float
+
+    def range_for(self, op_mode: int) -> tuple[float, float]:
+        """Return the lowest and highest set point that can be used in a mode."""
+        if op_mode in (1, 4):
+            return self.heat_low, self.heat_high
+        if op_mode == 2:
+            return self.cool_low, self.cool_high
+        return self.heat_low, self.cool_high
+
+    def problem(self, heat: float, cool: float, op_mode: int = 3) -> str | None:
+        """Return why the set points are not acceptable, or None if they are.
+
+        In a heat-only or cool-only mode just the set point in use is checked.
+        """
+        # Written so that NaN fails every check.
+        if op_mode != 2 and not self.heat_low <= heat <= self.heat_high:
+            return f"heat to {heat:g} is outside {self.heat_low:g} to {self.heat_high:g}"
+        if op_mode not in (1, 4) and not self.cool_low <= cool <= self.cool_high:
+            return f"cool to {cool:g} is outside {self.cool_low:g} to {self.cool_high:g}"
+        if op_mode not in (1, 2, 4) and not cool - heat >= self.dead_band:
+            return f"heat to {heat:g} and cool to {cool:g} are less than {self.dead_band:g} apart"
+        return None
+
+
+@dataclass(frozen=True)
 class ZoneStatus:
     """Current status and settings of one zone."""
 
@@ -79,8 +187,23 @@ class ZoneStatus:
     last_reported: datetime | None
     program_schedule_selection: int | None
     program_schedule_mode: str | None
-    schedule_name: str | None
+    programs: tuple[Program, ...] = ()
     zone_enabled: bool = True
+
+    @property
+    def schedule_name(self) -> str | None:
+        """Return the name of the selected program, whether or not it is running."""
+        for program in self.programs:
+            if program.number == self.program_schedule_selection:
+                return program.name
+        return None
+
+    @property
+    def running_program(self) -> str | None:
+        """Return the name of the program that is running, None in manual mode."""
+        if self.program_schedule_mode != PROGRAM_MODE_ON:
+            return None
+        return self.schedule_name
 
 
 def parse_dotnet_date(value: Any, gmt_to_local: Any) -> datetime | None:
@@ -108,20 +231,28 @@ def parse_dotnet_date(value: Any, gmt_to_local: Any) -> datetime | None:
         return None
 
 
-def parse_active_schedule_name(schedules: Any, selection: Any) -> str | None:
-    """Return the name of the selected program schedule, if it can be determined.
+def parse_programs(schedules: Any) -> tuple[Program, ...]:
+    """Return the thermostat's programs from the cloud's ``0|Name^1|Name^...`` string.
 
-    The cloud sends all schedules in one string, e.g. ``1|Name^2|Name^...``;
-    ``Program_Schedule_Selection`` is assumed to be the id of the active one.
-    That mapping has not been confirmed against live data.
+    Names are what the user picks from, so a repeated or reserved name gets the
+    program number added.
     """
-    if not isinstance(schedules, str) or selection is None:
-        return None
+    if not isinstance(schedules, str):
+        return ()
+    programs: list[Program] = []
+    numbers: set[int] = set()
+    taken = set(RESERVED_PROGRAM_NAMES)
     for entry in schedules.split("^"):
-        schedule_id, separator, name = entry.partition("|")
-        if separator and schedule_id.strip() == str(selection):
-            return name.strip() or None
-    return None
+        raw_number, separator, name = entry.partition("|")
+        number, name = _optional_int(raw_number), name.strip()
+        if not separator or number is None or number in numbers or not name:
+            continue
+        if name.lower() in taken:
+            name = f"{name} (program {number})"
+        numbers.add(number)
+        taken.add(name.lower())
+        programs.append(Program(number, name))
+    return tuple(programs)
 
 
 def _parse_zone(raw: dict[str, Any]) -> ZoneStatus:
@@ -148,9 +279,7 @@ def _parse_zone(raw: dict[str, Any]) -> ZoneStatus:
                 raw.get("Program_Schedule_Selection")
             ),
             program_schedule_mode=_optional_str(raw.get("Program_Schedule_Mode")),
-            schedule_name=parse_active_schedule_name(
-                raw.get("Schedule_Name"), raw.get("Program_Schedule_Selection")
-            ),
+            programs=parse_programs(raw.get("Schedule_Name")),
             zone_enabled=str(raw.get("Zone_Enabled", 1)) != "0",
         )
     except (KeyError, TypeError, ValueError) as err:
@@ -215,10 +344,16 @@ class LennoxICloudClient:
                 return await resp.json(content_type=None)
         except LennoxICloudError:
             raise
+        # aiohttp errors can carry the request headers (the login) and the URL (the
+        # serial number or username), so only the error type may reach the logs.
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise CannotConnect(f"Cannot reach cloud service: {err!r}") from err
+            raise CannotConnect(
+                f"Cannot reach cloud service: {type(err).__name__}"
+            ) from None
         except ValueError as err:
-            raise CannotConnect(f"Invalid response from cloud service: {err!r}") from err
+            raise CannotConnect(
+                f"Invalid response from cloud service: {type(err).__name__}"
+            ) from None
 
     async def async_get_systems(self) -> list[System]:
         """Return the systems (gateways) on the account."""
@@ -287,6 +422,7 @@ class LennoxICloudClient:
 
         The cloud expects the full set of values on every write.
         """
+        _require_safe(heat_set_point, cool_set_point, temperature_units)
         await self._request(
             "PUT",
             "SetTStatInfo",
@@ -304,6 +440,97 @@ class LennoxICloudClient:
                 "requestContentType": "application/json; charset=utf-8",
             },
         )
+
+    async def async_get_program(
+        self, gateway_sn: str, number: int, unit: int
+    ) -> ProgramSettings:
+        """Return the values the cloud reports for one program."""
+        data = await self._request(
+            "GET",
+            "GetProgramInfo",
+            params={"gatewaysn": gateway_sn, "ScheduleNum": number, "TempUnit": unit},
+        )
+        # An unknown program comes back as HTTP 200 with zeros and no ReturnStatus.
+        # Those zeros must never be sent to the thermostat.
+        if (
+            not isinstance(data, dict)
+            or data.get("ReturnStatus") != "SUCCESS"
+            or _optional_int(data.get("ScheduleNum")) != number
+        ):
+            raise LennoxICloudError(f"No data for program {number}")
+        try:
+            return ProgramSettings(
+                heat_set_point=float(data["Heat_Set_Point"]),
+                cool_set_point=float(data["Cool_Set_Point"]),
+                fan_mode=int(data["Fan_Mode"]),
+            )
+        except (KeyError, TypeError, ValueError) as err:
+            raise LennoxICloudError(f"Unexpected program data: {err!r}") from err
+
+    async def async_get_limits(self, gateway_sn: str, unit: int) -> SetPointLimits:
+        """Return the set point limits of the thermostat."""
+        data = await self._request(
+            "GET", "GetGatewayInfo", params={"gatewaysn": gateway_sn, "TempUnit": unit}
+        )
+        if not isinstance(data, dict) or data.get("ReturnStatus") != "SUCCESS":
+            raise LennoxICloudError("No temperature limits received")
+        try:
+            limits = SetPointLimits(
+                heat_low=float(data["Heat_Set_Point_Low_Limit"]),
+                heat_high=float(data["Heat_Set_Point_High_Limit"]),
+                cool_low=float(data["Cool_Set_Point_Low_Limit"]),
+                cool_high=float(data["Cool_Set_Point_High_Limit"]),
+                dead_band=float(data["Heat_Cool_Dead_Band"]),
+            )
+        except (KeyError, TypeError, ValueError) as err:
+            raise LennoxICloudError(f"Unexpected temperature limits: {err!r}") from err
+        # All zeros is how the cloud answers when it has no data.
+        if not (
+            limits.heat_low < limits.heat_high
+            and limits.cool_low < limits.cool_high
+            and limits.dead_band >= 0
+        ):
+            raise LennoxICloudError("Unusable temperature limits received")
+        return limits
+
+    async def async_set_program(
+        self,
+        gateway_sn: str,
+        zone: int,
+        *,
+        program_mode: str,
+        program: int,
+        heat_set_point: float,
+        cool_set_point: float,
+        fan_mode: int,
+        op_mode: int,
+        temperature_units: int,
+    ) -> None:
+        """Run a program, or go to manual mode with the given values."""
+        _require_safe(heat_set_point, cool_set_point, temperature_units)
+        data = await self._request(
+            "PUT",
+            "SetProgramInfoNew",
+            json={
+                "Cool_Set_Point": cool_set_point,
+                "Heat_Set_Point": heat_set_point,
+                "Fan_Mode": fan_mode,
+                "Operation_Mode": op_mode,
+                "Pref_Temp_Units": temperature_units,
+                "Program_Schedule_Mode": program_mode,
+                "Program_Schedule_Selection": program,
+                "Zone_Number": zone,
+                "GatewaySN": gateway_sn,
+            },
+            headers={
+                "contentType": "application/x-www-form-urlencoded",
+                "requestContentType": "application/json; charset=utf-8",
+            },
+        )
+        result = data.get("ReturnStatus") if isinstance(data, dict) else None
+        # Observed on a successful switch: 1. Reads answer SUCCESS instead.
+        if result is not None and str(result) not in ("1", "SUCCESS"):
+            raise LennoxICloudError("The cloud refused the program change")
 
     async def async_set_away(self, gateway_sn: str, away: bool) -> None:
         """Turn away mode on or off for a system."""

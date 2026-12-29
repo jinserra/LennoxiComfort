@@ -14,11 +14,16 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import AuthError, CannotConnect, LennoxICloudClient, LennoxICloudError
 from .const import CONF_SCAN_INTERVAL, CONF_SERVICE, DEFAULT_SCAN_INTERVAL
-from .coordinator import LennoxCoordinator
+from .coordinator import LennoxCoordinator, LennoxProgramCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.BINARY_SENSOR, Platform.CLIMATE, Platform.SENSOR]
+PLATFORMS = [
+    Platform.BINARY_SENSOR,
+    Platform.CLIMATE,
+    Platform.SELECT,
+    Platform.SENSOR,
+]
 
 
 @dataclass
@@ -27,6 +32,8 @@ class LennoxData:
 
     client: LennoxICloudClient
     coordinators: list[LennoxCoordinator]
+    # Program values, in the same order as coordinators.
+    program_coordinators: list[LennoxProgramCoordinator]
     # Configuration the entities were built from; used to decide when to reload.
     snapshot: tuple
 
@@ -62,9 +69,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: LennoxConfigEntry) -> bo
     for coordinator in coordinators:
         await coordinator.async_config_entry_first_refresh()
 
-    entry.runtime_data = LennoxData(client, coordinators, _snapshot(entry))
+    program_coordinators = [
+        LennoxProgramCoordinator(hass, entry, coordinator)
+        for coordinator in coordinators
+    ]
+    entry.runtime_data = LennoxData(
+        client, coordinators, program_coordinators, _snapshot(entry)
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
+    # Read in the background: the program values are extra and must not delay startup.
+    for program_coordinator in program_coordinators:
+        entry.async_create_background_task(
+            hass, program_coordinator.async_refresh(), f"{program_coordinator.name} refresh"
+        )
     return True
 
 

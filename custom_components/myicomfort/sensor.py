@@ -64,7 +64,7 @@ SENSORS: tuple[LennoxSensorDescription, ...] = (
         key="schedule",
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=False,
-        value_fn=lambda s: s.schedule_name,
+        value_fn=lambda s: s.running_program,
     ),
 )
 

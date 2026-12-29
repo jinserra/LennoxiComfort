@@ -2,8 +2,12 @@
 
 import copy
 from datetime import datetime, timezone
+import traceback
 
+import aiohttp
+from multidict import CIMultiDict, CIMultiDictProxy
 import pytest
+from yarl import URL
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -15,6 +19,7 @@ from custom_components.myicomfort.api import (
     LennoxICloudClient,
     LennoxICloudError,
     parse_dotnet_date,
+    parse_programs,
 )
 
 from .conftest import load_fixture_json
@@ -152,16 +157,25 @@ async def test_airease_uses_its_own_service_url(hass, aioclient_mock):
     assert len(await _client(hass, "airease").async_get_systems()) == 2
 
 
-def test_parse_active_schedule_name():
-    from custom_components.myicomfort.api import parse_active_schedule_name
+def test_parse_programs():
+    names = [(p.number, p.name) for p in parse_programs("0|summer^1| winter ^2|spring fall")]
+    assert names == [(0, "summer"), (1, "winter"), (2, "spring fall")]
+    for bad in (None, "", "garbage", "x|summer", "1|", 7):
+        assert parse_programs(bad) == ()
+    # Names must be unique and must not clash with none, away and manual.
+    names = [p.name for p in parse_programs("0|Away^1|winter^2|Winter^3|manual^1|again")]
+    assert names == ["Away (program 0)", "winter", "Winter (program 2)", "manual (program 3)"]
 
-    schedules = "1|Winter^2|Summer^3|Away Mode"
-    assert parse_active_schedule_name(schedules, 1) == "Winter"
-    assert parse_active_schedule_name(schedules, "3") == "Away Mode"
-    assert parse_active_schedule_name(schedules, 9) is None
-    assert parse_active_schedule_name(None, 1) is None
-    assert parse_active_schedule_name("garbage", 1) is None
-    assert parse_active_schedule_name(schedules, None) is None
+
+async def test_unknown_program_is_an_error_not_zeros(hass, aioclient_mock):
+    """The cloud answers HTTP 200 with zeros for a program that does not exist."""
+    aioclient_mock.get(
+        f"{BASE}GetProgramInfo?gatewaysn={SN1}&ScheduleNum=16&TempUnit=0",
+        json={"GatewaySN": None, "ScheduleNum": 0, "Heat_Set_Point": 0.0,
+              "Cool_Set_Point": 0.0, "Fan_Mode": 0, "ReturnStatus": None},
+    )
+    with pytest.raises(LennoxICloudError):
+        await _client(hass).async_get_program(SN1, 16, 0)
 
 
 async def test_zone_exposes_schedule_and_connection_fields(hass, aioclient_mock):
@@ -170,3 +184,22 @@ async def test_zone_exposes_schedule_and_connection_fields(hass, aioclient_mock)
     assert zone.schedule_name == "Winter"  # Program_Schedule_Selection 1 in the fixture
     assert zone.program_schedule_selection == 1
     assert zone.connection_status == "GOOD"
+
+
+@pytest.mark.parametrize("message", ["", "Redirected too often"])
+async def test_connection_error_hides_login_and_serial(hass, aioclient_mock, message):
+    """aiohttp puts the request headers and URL in its errors; ours must not."""
+    login = "dXNlckBleGFtcGxlLmNvbTpwdw=="  # user@example.com:pw
+    url = URL(_status_url(SN1, 0))
+    headers = CIMultiDictProxy(CIMultiDict({"Authorization": f"Basic {login}"}))
+    error = aiohttp.TooManyRedirects(
+        aiohttp.RequestInfo(url, "GET", headers, url), (), message=message
+    )
+    assert login in repr(error)  # the danger this test guards against
+    aioclient_mock.get(str(url), exc=error)
+    with pytest.raises(CannotConnect) as raised:
+        await _client(hass).async_get_status(SN1)
+    logged = repr(raised.value) + "".join(traceback.format_exception(raised.value))
+    assert login not in logged
+    assert SN1 not in logged
+    assert "TooManyRedirects" in str(raised.value)
